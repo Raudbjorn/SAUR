@@ -1,0 +1,28 @@
+# Local ABI shim: keeps the soname-37 runtime libs from protobuf-git
+# 36.2.r566.g8cbbcec6e0 installed after protobuf-git moves to soname 38,
+# so consumers linked against .so.37.0.0 keep loading until they are rebuilt.
+
+pkgname=protobuf37.0-compat
+pkgver=37.0
+pkgrel=1
+_srcpkg=protobuf-git-36.2.r566.g8cbbcec6e0-1-x86_64.pkg.tar.zst
+pkgdesc="Protobuf 37.0.0 runtime sonames (ABI compat shim for pre-38 consumers)"
+arch=('x86_64')
+url="https://developers.google.com/protocol-buffers/"
+license=('BSD-3-Clause')
+depends=('glibc' 'gcc-libs' 'zlib' 'abseil-cpp')
+provides=('libprotobuf.so=37.0.0-64' 'libprotobuf-lite.so=37.0.0-64' 'libprotoc.so=37.0.0-64')
+options=('!strip' '!debug' '!lto')
+source=("file:///mnt/mrgr/build/pkgdest/$_srcpkg")
+noextract=("$_srcpkg")
+sha256sums=('09ce160df06702135fafda39aaf992a0b55e0ab2cd14c223be59cb5b1a5f722b')
+
+package() {
+  bsdtar -xf "$srcdir/$_srcpkg" -C "$srcdir" usr/lib usr/share/licenses
+  local _lib
+  for _lib in libprotobuf libprotobuf-lite libprotoc libutf8_range libutf8_validity; do
+    install -Dm755 "$srcdir/usr/lib/$_lib.so.37.0.0" -t "$pkgdir/usr/lib"
+  done
+  install -Dm644 "$srcdir/usr/share/licenses/protobuf/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

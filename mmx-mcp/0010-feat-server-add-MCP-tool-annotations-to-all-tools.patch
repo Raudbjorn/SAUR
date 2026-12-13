@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Sveinbj=C3=B6rn=20Geirsson?= <claude@sveinbjorn.dev>
+Date: Sun, 4 Oct 2026 14:03:51 +0000
+Subject: [PATCH] feat(server): add MCP tool annotations to all tools
+
+Ported from PR #38 (76047c8) onto SDK v2 (snake_case ToolAnnotations fields),
+extended to the coding-plan tools. query_video_generation is not read-only:
+it downloads and writes the finished video; it is marked idempotent instead.
+---
+ minimax_mcp/server.py | 72 ++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 71 insertions(+), 1 deletion(-)
+
+diff --git a/minimax_mcp/server.py b/minimax_mcp/server.py
+index 464cdeb..353920b 100644
+--- a/minimax_mcp/server.py
++++ b/minimax_mcp/server.py
+@@ -18,7 +18,7 @@ import requests
+ import time
+ from dotenv import load_dotenv
+ from mcp.server import MCPServer
+-from mcp.types import TextContent
++from mcp.types import TextContent, ToolAnnotations
+ from minimax_mcp.utils import (
+     build_output_path,
+     build_output_file,
+@@ -50,6 +50,13 @@ api_client = MinimaxAPIClient(api_key, api_host)
+ 
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="Text to Audio",
++        read_only_hint=False,
++        destructive_hint=False,
++        idempotent_hint=False,
++        open_world_hint=True,
++    ),
+     description="""Convert text to audio with a given voice and save the output audio file to a given directory.
+     Directory is optional, if not provided, the output file will be saved to $HOME/Desktop.
+     Voice id is optional, if not provided, the default voice will be used.
+@@ -156,6 +163,13 @@ def text_to_audio(
+ 
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="List Voices",
++        read_only_hint=True,
++        destructive_hint=False,
++        idempotent_hint=True,
++        open_world_hint=True,
++    ),
+     description="""List all voices available.
+ 
+     Args:
+@@ -193,6 +207,13 @@ def list_voices(
+ 
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="Voice Clone",
++        read_only_hint=False,
++        destructive_hint=False,
++        idempotent_hint=False,
++        open_world_hint=True,
++    ),
+     description="""Clone a voice using provided audio files. The new voice will be charged upon first use.
+ 
+     COST WARNING: This tool makes an API call to Minimax which may incur costs. Only use when explicitly requested by the user.
+@@ -283,6 +304,13 @@ def voice_clone(
+ 
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="Play Audio",
++        read_only_hint=True,
++        destructive_hint=False,
++        idempotent_hint=True,
++        open_world_hint=False,
++    ),
+     description="""Play an audio file. Supports WAV and MP3 formats. Not supports video.
+ 
+      Args:
+@@ -304,6 +332,13 @@ def play_audio(input_file_path: str, is_url: bool = False) -> TextContent:
+ 
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="Generate Video",
++        read_only_hint=False,
++        destructive_hint=False,
++        idempotent_hint=False,
++        open_world_hint=True,
++    ),
+     description="""Generate a video from a prompt.
+ 
+     COST WARNING: This tool makes an API call to Minimax which may incur costs. Only use when explicitly requested by the user.
+@@ -449,6 +484,13 @@ def generate_video(
+ 
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="Query Video Generation",
++        read_only_hint=False,
++        destructive_hint=False,
++        idempotent_hint=True,
++        open_world_hint=True,
++    ),
+     description="""Query the status of a video generation task.
+ 
+     Args:
+@@ -508,6 +550,13 @@ def query_video_generation(task_id: str, output_directory: str = None) -> TextCo
+ 
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="Text to Image",
++        read_only_hint=False,
++        destructive_hint=False,
++        idempotent_hint=False,
++        open_world_hint=True,
++    ),
+     description="""Generate a image from a prompt.
+ 
+     COST WARNING: This tool makes an API call to Minimax which may incur costs. Only use when explicitly requested by the user.
+@@ -587,6 +636,13 @@ def text_to_image(
+         )
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="Voice Design",
++        read_only_hint=False,
++        destructive_hint=False,
++        idempotent_hint=False,
++        open_world_hint=True,
++    ),
+     description="""Generate a voice based on description prompts.
+ 
+     COST WARNING: This tool makes an API call to Minimax which may incur costs. Only use when explicitly requested by the user.
+@@ -661,6 +717,13 @@ def voice_design(
+ 
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="Web Search (Coding Plan)",
++        read_only_hint=True,
++        destructive_hint=False,
++        idempotent_hint=True,
++        open_world_hint=True,
++    ),
+     description="""Search for information using a search query.
+     
+     This tool performs web searches and returns organic search results along with related search queries.
+@@ -722,6 +785,13 @@ def coding_plan_search(
+ 
+ 
+ @mcp.tool(
++    annotations=ToolAnnotations(
++        title="Image Understanding (Coding Plan)",
++        read_only_hint=True,
++        destructive_hint=False,
++        idempotent_hint=True,
++        open_world_hint=True,
++    ),
+     description="""Analyze an image with AI based on your text prompt.
+     
+     This tool analyzes images and answers questions or extracts information based on your prompt.

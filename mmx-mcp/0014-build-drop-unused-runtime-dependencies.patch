@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Sveinbj=C3=B6rn=20Geirsson?= <claude@sveinbjorn.dev>
+Date: Sun, 4 Oct 2026 14:07:32 +0000
+Subject: [PATCH] build: drop unused runtime dependencies
+
+fastapi, httpx, sounddevice and soundfile are never imported (mcp 2.x
+brings its own HTTP stack; play_audio shells out to ffplay), and the
+mcp[cli] extra only provides the 'mcp' developer CLI (typer, rich, ...).
+uvicorn stays: the SSE/streamable-http transports need it. Same cleanup as
+the alfonsodg fork (489ca5e), re-applied to the SDK v2 dependency set.
+---
+ pyproject.toml | 6 +-----
+ 1 file changed, 1 insertion(+), 5 deletions(-)
+
+diff --git a/pyproject.toml b/pyproject.toml
+index f828ee7..0258567 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -23,16 +23,12 @@ keywords = [
+ ]
+ requires-python = ">=3.10"
+ dependencies = [
+-    "mcp[cli]>=2.0.0,<3",
+-    "fastapi>=0.109.2",
++    "mcp>=2.0.0,<3",
+     "uvicorn>=0.27.1",
+     "python-dotenv>=1.0.1",
+     "pydantic>=2.6.1",
+-    "httpx>=0.28.1",
+     "fuzzywuzzy>=0.18.0",
+     "python-Levenshtein>=0.25.0",
+-    "sounddevice>=0.5.1",
+-    "soundfile>=0.13.1",
+     "requests>=2.31.0",
+ ]
+ 

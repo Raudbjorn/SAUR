@@ -1,0 +1,56 @@
+# Headless IDA Free with the MCP server auto-started, one instance per target.
+#
+# The instance name is the systemd-escaped path of an IDA *database* (.i64).
+# IDA Free has no batch/autonomous mode, so it runs as a normal GUI app on an
+# offscreen display: a raw binary would hang on the "Load file as" dialog.
+# Create the .i64 once: open the binary in `ida-free`, then File > Save.
+#   systemctl --user enable --now "ida-free-mcp@$(systemd-escape --path /path/to/target.i64).service"
+#
+# Per-instance settings (optional): ~/.config/ida-free-mcp/<instance>.env
+#   IDA_MCP_PORT=13338   # default 13337; give each instance its own port
+#
+# Requires a one-time interactive launch of `ida-free` to accept the EULA, and a
+# license at ~/.idapro/idafree*.hexlic (IDA Free ignores ida.hexlic when headless).
+
+[Unit]
+Description=IDA Free MCP server for %f
+Documentation=https://github.com/0xshlomil/ida-free-mcp
+# IDA Free's decompiler is cloud-based
+Wants=network-online.target ida-free-mcp-watchdog@%i.timer
+After=network-online.target
+# give up after 5 failed starts in 10 minutes instead of thrashing
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=exec
+Environment=QT_QPA_PLATFORM=offscreen
+Environment=IDA_MCP_AUTOSTART=1
+Environment=IDA_MCP_HOST=127.0.0.1
+Environment=IDA_MCP_PORT=13337
+EnvironmentFile=-%E/ida-free-mcp/%i.env
+# fail loudly instead of hanging on an invisible modal dialog
+ExecStartPre=/usr/lib/ida-free-mcp/healthcheck --preflight %f
+ExecStart=/opt/ida-free/ida %f
+# started == the MCP endpoint answers, not merely "process exists"
+ExecStartPost=/usr/lib/ida-free-mcp/healthcheck --wait 180
+Restart=always
+RestartSec=10s
+# the patched plugin turns SIGTERM into save + pack + exit on IDA's main
+# thread; large databases take a while to pack, so be generous before SIGKILL
+KillMode=mixed
+TimeoutStopSec=120s
+
+# hardening (user-manager compatible)
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=default.target

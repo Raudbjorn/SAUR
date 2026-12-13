@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maosghoul <zhou1164432048@qq.com>
+Date: Sun, 16 Nov 2025 15:39:44 +0800
+Subject: [PATCH] feat: format code
+
+(cherry picked from commit c10c5a9b1297cc03d86f7802ef80a72cb3d57d4f)
+---
+ minimax_mcp/server.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/minimax_mcp/server.py b/minimax_mcp/server.py
+index 808074e..06226a0 100644
+--- a/minimax_mcp/server.py
++++ b/minimax_mcp/server.py
+@@ -690,7 +690,7 @@ def coding_plan_search(
+         
+         # Build request payload
+         payload = {
+-            "query": query
++            "q": query
+         }
+         
+         # Call search API

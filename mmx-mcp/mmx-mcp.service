@@ -1,0 +1,71 @@
+[Unit]
+Description=MiniMax MCP server (SSE transport)
+Documentation=https://github.com/MiniMax-AI/MiniMax-MCP
+Wants=network-online.target
+After=network-online.target
+# Bounded crash loop (e.g. missing API key): 5 tries per 5 minutes.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+# Defaults; /etc/mmx-mcp/mmx-mcp.env overrides any of these (EnvironmentFile
+# wins over Environment=). Agents connect to http://127.0.0.1:8765/sse
+Environment=MINIMAX_MCP_TRANSPORT=sse
+Environment=MINIMAX_MCP_HOST=127.0.0.1
+Environment=MINIMAX_MCP_PORT=8765
+Environment=MINIMAX_API_HOST=https://api.minimax.io
+Environment=MINIMAX_API_RESOURCE_MODE=url
+Environment=MINIMAX_MCP_BASE_PATH=/var/lib/mmx-mcp
+Environment=FASTMCP_LOG_LEVEL=INFO
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/mmx-mcp/mmx-mcp.env
+ExecStart=/usr/bin/minimax-mcp
+WorkingDirectory=/var/lib/mmx-mcp
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Identity and state
+DynamicUser=yes
+StateDirectory=mmx-mcp
+StateDirectoryMode=0750
+UMask=0027
+
+# Resource bounds (V2 video requests may inline up to 64 MB of base64 media)
+MemoryMax=2G
+TasksMax=256
+LimitNOFILE=4096
+
+# Sandboxing
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+# Tools may read local media given by path (voice_clone, coding_plan_vlm,
+# generate_video frames); only world-readable files under /home are visible.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

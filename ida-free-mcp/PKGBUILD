@@ -1,0 +1,70 @@
+# Maintainer: Sveinbjörn Geirsson <claude@sveinbjorn.dev>
+#
+# Native (C++) MCP server plugin for IDA Free 9.x, built against the open
+# HexRaysSA/ida-sdk. Local patch:
+#   - bind 127.0.0.1 by default (upstream binds 0.0.0.0, unauthenticated);
+#     override with IDA_MCP_HOST
+#   - reject non-loopback Origin (CSRF) and Host (DNS rebinding) headers
+#   - IDA_MCP_AUTOSTART=1 starts the server without Ctrl+Alt+M (service use)
+#     and makes SIGTERM save + pack the database instead of killing IDA
+# Compiler/linker tuning (-march, -O, LTO, mold) comes from makepkg.conf.
+
+pkgname=ida-free-mcp
+pkgver=1.1.3
+_sdkver=9.5.0
+pkgrel=4
+pkgdesc="Native MCP server plugin for IDA Free (loopback-hardened, with systemd units)"
+arch=('x86_64')
+url='https://github.com/0xshlomil/ida-free-mcp'
+license=('MIT')
+depends=('ida-free>=9.5' 'glibc' 'libgcc' 'libstdc++' 'curl' 'bash')
+makedepends=('git' 'cmake' 'ninja')
+_commit=e43baf217e19ac98540507c8eda897b06885cc30 # tag v1.1.3
+source=("${pkgname}::git+https://github.com/0xshlomil/ida-free-mcp.git#tag=v${pkgver}"
+        "ida-sdk::git+https://github.com/HexRaysSA/ida-sdk.git#tag=v${_sdkver}-release"
+        'localhost-guard-autostart.patch'
+        'healthcheck'
+        'ida-free-mcp@.service'
+        'ida-free-mcp-watchdog@.service'
+        'ida-free-mcp-watchdog@.timer')
+sha256sums=('e1d970b095e95da9deed7aa23f6a34aac12e5e8ad5a49fdc1199d7a72ed53f3b'
+            '90e8a8f682a17b8bc1cbd6940a0f8ad96e2789d175cb329632535aa3a26ce8a7'
+            '32075ecac6e636f0f1e248b912630caa47278388d16983b121f4c38e2a348d58'
+            '0c58b07fe76b280ba4b023bab4d780170fba3690cc0427bceb6efa6e464093b1'
+            'c21dd9eaf0f0631bf1299d350f4ca7aa82d58cd8eacd52bbf71d91060951ec11'
+            'a7ef3745a88b1616ea42c305d44a6b731e0c6993e248f300c8834ca15c51ef52'
+            'a32aacdfd71ce89b032c2723bc7ca5b657e8a6fb35e61ce03444affd66e48c00')
+
+prepare() {
+    cd "${pkgname}"
+    # tags are mutable: refuse to build if v${pkgver} was moved
+    [[ $(git rev-parse HEAD) == "${_commit}" ]] || {
+        echo "tag v${pkgver} no longer points at ${_commit}" >&2; return 1; }
+    patch -Np1 -i "${srcdir}/localhost-guard-autostart.patch"
+}
+
+build() {
+    # keep $srcdir out of __FILE__ strings in the log macros
+    CXXFLAGS+=" -ffile-prefix-map=${srcdir}=."
+    local _common=(-G Ninja -DCMAKE_BUILD_TYPE=None -Wno-dev
+                   -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON
+                   -DCMAKE_SKIP_RPATH=ON)  # libida.so is already loaded by IDA
+    cmake -S "${pkgname}" -B build-tests "${_common[@]}" -DBUILD_PLUGIN=OFF -DBUILD_TESTS=ON
+    cmake --build build-tests
+    cmake -S "${pkgname}" -B build-plugin "${_common[@]}" -DBUILD_PLUGIN=ON -DBUILD_TESTS=OFF \
+        -DIDASDK="${srcdir}/ida-sdk/src"
+    cmake --build build-plugin
+}
+
+check() {
+    build-tests/ida_mcp_tests
+}
+
+package() {
+    install -Dm755 build-plugin/ida_mcp.so "${pkgdir}/opt/ida-free/plugins/ida_mcp.so"
+    install -Dm755 healthcheck "${pkgdir}/usr/lib/ida-free-mcp/healthcheck"
+    install -Dm644 -t "${pkgdir}/usr/lib/systemd/user" \
+        ida-free-mcp@.service ida-free-mcp-watchdog@.service ida-free-mcp-watchdog@.timer
+    install -Dm644 "${pkgname}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 "${pkgname}/README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

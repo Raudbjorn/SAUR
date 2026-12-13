@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Probe the ida-free-mcp endpoint with a JSON-RPC "ping".
+#   healthcheck              one probe; exit 0 healthy, 1 unhealthy
+#   healthcheck --wait SECS  poll until healthy or SECS elapse (ExecStartPost)
+#   healthcheck --preflight DB  refuse/repair targets that would block headless
+#                               IDA on a modal dialog (ExecStartPre)
+# Port: $IDA_MCP_PORT (default 13337). Host is always loopback.
+set -uo pipefail
+
+readonly PORT=${IDA_MCP_PORT:-13337}
+readonly URL="http://127.0.0.1:${PORT}/mcp"
+readonly PROBE_TIMEOUT_SEC=10
+readonly POLL_INTERVAL_SEC=2
+readonly PAYLOAD='{"jsonrpc":"2.0","id":1,"method":"ping"}'
+
+probe() {
+    curl -fsS --max-time "$PROBE_TIMEOUT_SEC" -H 'Content-Type: application/json' \
+        -d "$PAYLOAD" "$URL" 2>/dev/null | grep -q '"result"'
+}
+
+if [[ ${1:-} == --preflight ]]; then
+    db=${2:?--preflight needs a database path}
+    # raw binaries open the "Load file as" dialog; only databases load silently
+    if [[ $db != *.i64 && $db != *.idb ]]; then
+        echo "ida-free-mcp: $db is not an IDA database (.i64/.idb). Open the binary" \
+             "once in the ida-free GUI, save, and point the service at the .i64." >&2
+        exit 1
+    fi
+    [[ -r $db ]] || { echo "ida-free-mcp: cannot read $db" >&2; exit 1; }
+    # Unpacked components mean IDA died without closing (crash, OOM, SIGKILL).
+    # Reopening would raise a modal recovery prompt and hang headless IDA, so
+    # move them aside and start from the last cleanly packed .i64. Nothing is
+    # deleted: the crashed session's state stays available for manual recovery.
+    stem=${db%.*}
+    stale=()
+    for ext in id0 id1 id2 nam til; do
+        [[ -e $stem.$ext ]] && stale+=("$stem.$ext")
+    done
+    if ((${#stale[@]})); then
+        quarantine="$stem.unclean-$(date -u +%Y%m%dT%H%M%SZ)"
+        mkdir -p -- "$quarantine" && mv -- "${stale[@]}" "$quarantine/" || {
+            echo "ida-free-mcp: could not quarantine stale database files" >&2; exit 1; }
+        echo "ida-free-mcp: unclean previous exit; moved ${stale[*]##*/} to $quarantine" >&2
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --wait ]]; then
+    deadline=$((SECONDS + ${2:?--wait needs seconds}))
+    until probe; do
+        if ((SECONDS >= deadline)); then
+            echo "ida-free-mcp: no healthy endpoint at $URL after ${2}s" >&2
+            exit 1
+        fi
+        sleep "$POLL_INTERVAL_SEC"
+    done
+    echo "ida-free-mcp: endpoint healthy at $URL"
+    exit 0
+fi
+
+probe || { echo "ida-free-mcp: endpoint unhealthy at $URL" >&2; exit 1; }

@@ -1,0 +1,50 @@
+# Maintainer: Sveinbjörn Geirsson <claude@sveinbjorn.dev>
+# Git builds of Xorg drivers, rebuilt against xorg-server-git (master) ABI.
+# Based on the corresponding extra/ packages.
+
+_pkgname=xf86-input-wacom
+pkgname=${_pkgname}-git
+pkgver=1.2.4.r3.g2d8e0f8
+pkgrel=1
+pkgdesc="X.Org Wacom tablet driver (git version)"
+arch=('x86_64')
+url="https://github.com/linuxwacom/xf86-input-wacom"
+license=('MIT')
+groups=('xorg-drivers')
+source=("${_pkgname}::git+https://github.com/linuxwacom/xf86-input-wacom.git")
+sha512sums=('SKIP')
+provides=("${_pkgname}")
+# Modules are only loadable by a server with the same ABI major.
+conflicts=("${_pkgname}" 'xorg-server<26' 'X-ABI-XINPUT_VERSION<26.0' "X-ABI-XINPUT_VERSION>=27")
+
+pkgver() {
+  cd "${_pkgname}"
+  git describe --long --tags | sed -E "s/^${_pkgname}-//;s/-([0-9]+)-(g[0-9a-f]+)$/.r\1.\2/"
+}
+
+_hardening_workaround() {
+  # Driver modules use server symbols resolved at load time: drop -fno-plt and -z now.
+  export CFLAGS=${CFLAGS//-fno-plt} CXXFLAGS=${CXXFLAGS//-fno-plt} LDFLAGS=${LDFLAGS//-Wl,-z,now}
+}
+license=('GPL-2.0-or-later')
+depends=('libxi' 'libxinerama' 'libxrandr' 'systemd-libs' 'libx11' 'glibc')
+makedepends=('xorg-server-devel' 'X-ABI-XINPUT_VERSION=26.0' 'meson' 'git' 'systemd')
+
+build() {
+  _hardening_workaround
+  arch-meson "${_pkgname}" build \
+    -D sdkdir=/usr/include/xorg \
+    -D systemd-unit-dir=/usr/lib/systemd/system \
+    -D udev-rules-dir=/usr/lib/udev/rules.d \
+    -D wacom-gobject=disabled \
+    -D unittests=disabled
+  meson compile -C build
+}
+
+check() { meson test -C build --print-errorlogs; }
+
+package() {
+  meson install -C build --destdir "${pkgdir}"
+  install -Dm644 "${_pkgname}/GPL" -t "${pkgdir}/usr/share/licenses/${pkgname}/" 2>/dev/null ||
+    install -Dm644 "${_pkgname}/COPYING" -t "${pkgdir}/usr/share/licenses/${pkgname}/"
+}

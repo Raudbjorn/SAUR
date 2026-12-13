@@ -1,0 +1,161 @@
+# Maintainer: Sveinbjörn Geirsson <claude@sveinbjorn.dev>
+# Contributor: Roy Wu <zhengyu@minimax.chat>
+
+pkgname=mmx-mcp
+_pkgname=minimax-mcp
+pkgver=0.0.19.r88.g0856b9a
+pkgrel=1
+# Upstream main HEAD (MCP Python SDK v2 migration, PR #104).
+_commit=0856b9aef8a9d676bb63bdd6b6426d7b640a3b7a
+pkgdesc='MCP server for the MiniMax AI platform (SSE systemd service)'
+# Ships compiled extensions (pydantic-core, cryptography, rapidfuzz, ...).
+arch=('x86_64')
+url='https://github.com/MiniMax-AI/MiniMax-MCP'
+license=('MIT')
+# The bundled virtualenv is bound to the system interpreter's minor version;
+# rebuild this package after a python 3.x major bump.
+depends=('python>=3.14' 'python<3.15' 'glibc' 'gcc-libs' 'openssl')
+makedepends=('git' 'uv' 'rust' 'cmake')
+optdepends=('ffmpeg: play_audio tool (ffplay)')
+backup=('etc/mmx-mcp/mmx-mcp.env')
+options=('!debug')
+
+# Integration series applied on top of $_commit (regenerate with
+# `git format-patch origin/main -- . ':!uv.lock'` from the integration branch):
+#   0001-0004  upstream branch dev/coding-plan-vim: coding_plan_search / coding_plan_vlm tools
+#   0005-0006  PR #92 (Osamaali313 fork): writeable check on nearest existing ancestor
+#   0007       PR #94: Autohand Code setup docs
+#   0008       PR #90: consistent empty text_to_audio error
+#   0009       PR #85: local param validation (ported; music hunk dropped, wav allowed)
+#   0010       PR #38: tool annotations (ported to SDK v2 snake_case fields)
+#   0011       thread-safe API client + timeouts (timeouts from alfonsodg fork)
+#   0012       --transport stdio|sse|streamable-http, --host, --port
+#   0013       MiniMax-H3 / MiniMax-H3-Max via Video Generation V2 (the "-H" models)
+#   0014       drop unused deps (fastapi, httpx, sounddevice, soundfile, mcp[cli])
+# Evaluated and not taken: PR #47 (lyrics) and PR #59 (music model env) target
+# the music tool retired upstream in #104; Tryspagaliai fork branch carries
+# only whitespace/emoji edits, build artifacts and a broken test change;
+# origin/fix/update-default-models is already merged upstream.
+_patches=(
+  0001-feat-add-mcp-tools.patch
+  0002-feat-add-cost-warning.patch
+  0003-feat-format-desc.patch
+  0004-feat-format-code.patch
+  0005-fix-utils-check-nearest-existing-ancestor-for-output.patch
+  0006-fix-utils-require-write-execute-on-the-existing-ance.patch
+  0007-docs-add-Autohand-Code-MCP-setup.patch
+  0008-fix-handle-empty-text_to_audio-errors-consistently.patch
+  0009-feat-server-validate-numeric-and-enum-tool-params-lo.patch
+  0010-feat-server-add-MCP-tool-annotations-to-all-tools.patch
+  0011-fix-client-thread-safe-requests-timeouts-on-all-HTTP.patch
+  0012-feat-server-selectable-stdio-SSE-streamable-http-tra.patch
+  0013-feat-video-MiniMax-H3-MiniMax-H3-Max-via-Video-Gener.patch
+  0014-build-drop-unused-runtime-dependencies.patch
+)
+source=(
+  "$_pkgname::git+$url.git#commit=$_commit"
+  'mmx-mcp.service'
+  'mmx-mcp.env'
+  "${_patches[@]}"
+)
+sha512sums=('49f03a6072b647947f265b9c0b92d33e9f3ef1c89ac7f4ec505642cd2f357029fa8d8f76c1329c71eb05e39e4f6786c2d3363ab01f71f9058472eb146b2fb21c'
+            'ab1a6c8bd2c3bfd67da47036f1bf47d8047f43b8e6726ce412329f3a122f4cd6f3a54bbe99dcf42474ebf8fb9be4b7edbed2fc857761e2a814fa19982e0a802c'
+            '084a7fbc023163056cda07d4529d898eceea4a25307e688413248a33c259dc144ef73195125da065df9ed74ec151c75b5399b261fe1d2cfea2fa43c1b2115236'
+            '955f4fdba0a5cd217f8f453c99d77730710cd834b3bdabe2a8842b0cf5db255569c400b6906582c26698b2c8d85cb43520dd1583c6e0f3a1f7292a63b5649320'
+            '7b54404946fdb6654b812e825ff892b5eaef05f356d307d2c11dbf28471c1bb87635a4a84a3093d644dbb8ba2d1036d13b5c5094d7ef78207ecc665cda0c2118'
+            'bb1f88d0f122fbf8be27b10d22e1db65c9bd555fba14d2accdbc3e6f939a7cea95ba097ff94d764edc3172ed8da2567182054c441ba283ea583fdec645d5e165'
+            '0b8cfe59e5e4a64d755a3c7271a16626d99a62008a1621de16b28b38085a74517aba675709f00e105da70a3cc5c9ca1dd3f3ac11a676b11ca8a3c17fe9cd1a2c'
+            'b7080f982ed004ec7c8dafa81e0416713e5790451aa81fbb1954744eff27767c6da8e9eb7f59b6693b0b18064c44cf6a8c900e2416c6654650a58bc9fd50ebc3'
+            'd737b4788fcdde0a6d61cbdfd4945d60c7790032b9c8104b7632444a47e93f9ce749cca7a2e3f511c45f7869576d850c3299263889afae5f2e60038a7de3c566'
+            '9b35a6449eeff764990b71918e9e9ef528d60b356f56d4af09b4be2eb8f56e8e79c57564dedb84371bd2876c827563c51ea6f844cbf8fa5d925c8e5474eca95c'
+            '30e09973843c8bcb74275129db191c470d4eb7225712f25cb219af44cb2d5219b9db84fd4c735bd50ce2d6dc46b5755fe38f0cb20e903f09da93de2d2bb000d6'
+            'e7e3147aa6961e5045062bf1d5e2c95aa621a18c7ae3911c88a02d89eb45b2d47abfad75f1233a9ff3f5440349ab482c89db96ea0d2be883bf1b391ee51f1a0a'
+            '5272813595c05d918012a26b37ca2cfd906630733e2a9aa766f6953579ea9d47215b74a43e00ff18033569c7d3bb2476777bd4643c1b9719da6926e7bb391d2f'
+            '5776108ff08a4aaf210340b4189886a100e5d4d26a5198eaac943a196318afe9f8635a5c44e93c52a6d2bae847503b2d9df12a2a238a1d26612181e5627714fd'
+            '65d0c5c23e0192b1bdcffc9523c2cdbeb960ce8ead2db515e90c3d0488ab4e98d273e6e4b20954066f5c1471ec5c49dc8b750580b91b5d7cacd049a39101db8a'
+            'c23bee0c9ef9addf6bec57379f069ba11e0cea6564de9d059637c37cfa0df43aedb1a7786dd902d1ea9efe7e1b2b49b821c9f2102c230e28492f3efabea3d8c2'
+            '185237fbe81c41ac4f560697ab3961dbafebc71f5336b65d162c85116e0ed5253b440d0527d5678e6c36b53a1f650d1ed6c3bf329ec2dd010aed76e2bf69c9eb')
+
+# Dependencies with native code, compiled from sdist with the host's
+# CFLAGS/RUSTFLAGS (znver4, mold, LTO) instead of generic manylinux wheels.
+_native=(cffi charset-normalizer cryptography levenshtein pydantic-core rapidfuzz rpds-py)
+
+_uv_env() {
+  export UV_PYTHON=/usr/bin/python
+  export UV_PYTHON_DOWNLOADS=never
+  export UV_NO_CONFIG=1
+  export UV_PROJECT_ENVIRONMENT="$srcdir/venv"
+  # uv cache and $srcdir live on different filesystems here; skip the
+  # hardlink attempt instead of warning about the fallback.
+  export UV_LINK_MODE=copy
+  # Rust extensions: keep the host's RUSTFLAGS if makepkg.conf set them.
+  export RUSTFLAGS="${RUSTFLAGS:--C opt-level=3 -C target-cpu=native}"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$(nproc)}"
+  export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
+  [[ -n ${RUSTC_WRAPPER:-} ]] && export CARGO_INCREMENTAL=0
+  return 0
+}
+
+pkgver() {
+  cd "$_pkgname"
+  local base
+  base=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -n1)
+  printf '%s.r%s.g%s' "$base" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$_pkgname"
+  local p
+  for p in "${_patches[@]}"; do
+    echo "Applying $p"
+    patch -Np1 -i "$srcdir/$p"
+  done
+
+  _uv_env
+  # Resolve every dependency to the newest release its pyproject range
+  # allows, instead of the versions frozen in upstream's lockfile.
+  uv lock --upgrade
+}
+
+build() {
+  cd "$_pkgname"
+  _uv_env
+  rm -rf "$srcdir/venv"
+  # Relocatable: entry points find their interpreter relative to themselves,
+  # so the tree can be copied from $srcdir to /usr/lib unchanged.
+  uv venv --relocatable "$srcdir/venv"
+  local -a nobin=()
+  local n
+  for n in "${_native[@]}"; do nobin+=(--no-binary-package "$n"); done
+  uv sync --frozen --no-dev --no-editable "${nobin[@]}"
+}
+
+check() {
+  cd "$_pkgname"
+  _uv_env
+  export UV_PROJECT_ENVIRONMENT="$srcdir/venv-check"
+  MINIMAX_API_KEY=test MINIMAX_API_HOST=https://api.example.invalid \
+    uv run --frozen --no-dev --with pytest \
+      python -m pytest -q -p no:cacheprovider -o addopts=
+}
+
+package() {
+  local libdir="/usr/lib/$pkgname"
+  install -d "$pkgdir$libdir" "$pkgdir/usr/bin"
+  cp -a --no-preserve=ownership "$srcdir/venv/." "$pkgdir$libdir/"
+
+  # Drop build-host artefacts: activation scripts, bytecode compiled against
+  # $srcdir paths, and the PEP 610 record pointing at the build tree.
+  rm -f "$pkgdir$libdir"/bin/activate* "$pkgdir$libdir"/bin/deactivate* \
+    "$pkgdir$libdir"/{.gitignore,.lock,CACHEDIR.TAG}
+  find "$pkgdir$libdir" -type d -name __pycache__ -prune -exec rm -rf {} +
+  find "$pkgdir$libdir" -path '*minimax_mcp-*.dist-info/direct_url.json' -delete
+  python -m compileall -q -j0 -s "$pkgdir" -p / "$pkgdir$libdir/lib"
+
+  ln -s "../lib/$pkgname/bin/minimax-mcp" "$pkgdir/usr/bin/minimax-mcp"
+
+  install -Dm0644 "$srcdir/mmx-mcp.service" "$pkgdir/usr/lib/systemd/system/mmx-mcp.service"
+  install -Dm0600 "$srcdir/mmx-mcp.env" "$pkgdir/etc/mmx-mcp/mmx-mcp.env"
+  install -Dm0644 "$srcdir/$_pkgname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm0644 "$srcdir/$_pkgname/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

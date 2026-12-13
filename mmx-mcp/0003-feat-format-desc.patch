@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maosghoul <zhou1164432048@qq.com>
+Date: Sun, 16 Nov 2025 15:07:02 +0800
+Subject: [PATCH] feat: format desc
+
+(cherry picked from commit 2528a8ce11230fc57d08be1b410ead00d85d5b4b)
+---
+ minimax_mcp/server.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/minimax_mcp/server.py b/minimax_mcp/server.py
+index af5098d..808074e 100644
+--- a/minimax_mcp/server.py
++++ b/minimax_mcp/server.py
+@@ -710,9 +710,9 @@ def coding_plan_search(
+ 
+ 
+ @mcp.tool(
+-    description="""Analyze an image using vision language model (VLM).
++    description="""Analyze an image with AI based on your text prompt.
+     
+-    This tool uses a vision language model to analyze images based on a text prompt.
++    This tool analyzes images and answers questions or extracts information based on your prompt.
+     
+     COST WARNING: This tool makes an API call to Minimax which may incur costs. Only use when explicitly requested by the user.
+     

@@ -1,0 +1,15 @@
+# Restart ida-free-mcp@%i when IDA is alive but the MCP endpoint stopped
+# answering (Restart=always only covers the process exiting).
+[Unit]
+Description=Health check for IDA Free MCP server %f
+# only probe while the server unit is up; never start it from here
+Requisite=ida-free-mcp@%i.service
+After=ida-free-mcp@%i.service
+
+[Service]
+Type=oneshot
+Environment=IDA_MCP_PORT=13337
+EnvironmentFile=-%E/ida-free-mcp/%i.env
+# a single slow answer (IDA busy in a long tool call) is not a failure: retry
+# for 60s before deciding the server is wedged
+ExecStart=/bin/sh -c '/usr/lib/ida-free-mcp/healthcheck --wait 60 || exec systemctl --user restart "ida-free-mcp@%i.service"'

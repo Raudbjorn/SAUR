@@ -1,0 +1,493 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Sveinbj=C3=B6rn=20Geirsson?= <claude@sveinbjorn.dev>
+Date: Sun, 4 Oct 2026 14:06:54 +0000
+Subject: [PATCH] feat(video): MiniMax-H3 / MiniMax-H3-Max via Video Generation
+ V2
+
+generate_video routes the H3 models to POST /v2/video_generation and polls
+GET /v2/query/video_generation/{task_id}; query_video_generation gains a
+model argument for V2 tasks. New H3-only inputs: last_frame_image,
+reference_images (local paths inlined as data URLs), ratio. Per-model
+resolution/duration limits follow the current API reference (H3: 768P/2K,
+4-15 s; H3-Max: 480P/768P, 5-15 s), validated before any billable call.
+
+The default model stays MiniMax-Hailuo-2.3 (as in mmx-cli) and can be
+overridden with MINIMAX_VIDEO_MODEL. Also: full t2a_v2 audio format enum
+(wav, pcmu_raw, pcmu_wav, opus), TextContent import fix in test_server,
+README notes for transports and new tools.
+---
+ README.md                |  12 ++-
+ minimax_mcp/const.py     |  20 ++++-
+ minimax_mcp/server.py    | 159 +++++++++++++++++++++++++++++++++++++--
+ minimax_mcp/utils.py     |  18 +++++
+ tests/test_server.py     |   1 +
+ tests/test_validators.py |   2 +-
+ tests/test_video_v2.py   | 107 ++++++++++++++++++++++++++
+ 7 files changed, 310 insertions(+), 9 deletions(-)
+ create mode 100644 tests/test_video_v2.py
+
+diff --git a/README.md b/README.md
+index 5ed7e79..1ad15ec 100644
+--- a/README.md
++++ b/README.md
+@@ -104,16 +104,26 @@ We support two transport types: stdio and sse.
+ | Communication through `stdout` | Communication through `network` |
+ | Input: Supports processing `local files` or valid `URL` resources | Input: When deployed in the cloud, it is recommended to use `URL` for input |
+ 
++Select the transport with `--transport {stdio,sse,streamable-http}` (or `MINIMAX_MCP_TRANSPORT`).
++Network transports bind `--host`/`MINIMAX_MCP_HOST` (default `127.0.0.1`) and
++`--port`/`MINIMAX_MCP_PORT` (default `8765`); SSE clients connect to `http://127.0.0.1:8765/sse`.
++
++```bash
++MINIMAX_API_KEY=... MINIMAX_API_HOST=https://api.minimax.io minimax-mcp --transport sse
++```
++
+ ## Available Tools
+ | tool  | description  |
+ |-|-|
+ |`text_to_audio`|Convert text to audio with a given voice|
+ |`list_voices`|List all voices available|
+ |`voice_clone`|Clone a voice using provided audio files|
+-|`generate_video`|Generate a video from a prompt|
++|`generate_video`|Generate a video from a prompt (`MiniMax-H3`/`MiniMax-H3-Max` use Video Generation V2; default model via `MINIMAX_VIDEO_MODEL`)|
+ |`text_to_image`|Generate a image from a prompt|
+ |`query_video_generation`|Query the result of video generation task|
+ |`voice_design`|Generate a voice from a prompt using preview text|
++|`coding_plan_search`|Web search (Coding Plan)|
++|`coding_plan_vlm`|Analyze an image from a text prompt (Coding Plan)|
+ 
+ ## Release Notes
+ 
+diff --git a/minimax_mcp/const.py b/minimax_mcp/const.py
+index f7beaf1..c86d279 100644
+--- a/minimax_mcp/const.py
++++ b/minimax_mcp/const.py
+@@ -32,7 +32,7 @@ ENV_FASTMCP_LOG_LEVEL = "FASTMCP_LOG_LEVEL"
+ VALID_SAMPLE_RATES = {8000, 16000, 22050, 24000, 32000, 44100}
+ VALID_BITRATES = {32000, 64000, 128000, 256000}
+ VALID_EMOTIONS = {"happy", "sad", "angry", "fearful", "disgusted", "surprised", "neutral"}
+-VALID_FORMATS = {"pcm", "mp3", "flac", "wav"}
++VALID_FORMATS = {"mp3", "pcm", "flac", "wav", "pcmu_raw", "pcmu_wav", "opus"}
+ VALID_ASPECT_RATIOS = {"1:1", "16:9", "4:3", "3:2", "2:3", "3:4", "9:16", "21:9"}
+ 
+ # Numeric ranges for tool parameters
+@@ -54,3 +54,21 @@ TRANSPORTS = ("stdio", "sse", "streamable-http")
+ DEFAULT_TRANSPORT = "stdio"
+ DEFAULT_MCP_HOST = "127.0.0.1"
+ DEFAULT_MCP_PORT = 8765
++
++# Video Generation V2 (MiniMax-H3)
++ENV_MINIMAX_VIDEO_MODEL = "MINIMAX_VIDEO_MODEL"
++VIDEO_V2_MODEL = "MiniMax-H3"
++VIDEO_V2_MAX_MODEL = "MiniMax-H3-Max"  # fast variant, no 2K
++# model -> (resolutions, default resolution, min duration, max duration)
++VIDEO_V2_MODELS = {
++    VIDEO_V2_MODEL: ({"768P", "2K"}, "2K", 4, 15),
++    VIDEO_V2_MAX_MODEL: ({"480P", "768P"}, "768P", 5, 15),
++}
++VIDEO_V2_DEFAULT_DURATION = 5
++VIDEO_V2_RATIOS = {"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
++VIDEO_V2_DEFAULT_RATIO = "16:9"
++VIDEO_V2_MAX_PROMPT_CHARS = 7000
++VIDEO_V2_MAX_REFERENCE_IMAGES = 9
++VIDEO_V2_FAILED_STATES = {"failed", "cancelled", "expired"}
++VIDEO_POLL_INTERVAL = 20  # seconds
++VIDEO_POLL_MAX_ATTEMPTS = 45  # 15 minutes at VIDEO_POLL_INTERVAL
+diff --git a/minimax_mcp/server.py b/minimax_mcp/server.py
+index 98954ce..4e31b3d 100644
+--- a/minimax_mcp/server.py
++++ b/minimax_mcp/server.py
+@@ -24,6 +24,7 @@ from minimax_mcp.utils import (
+     build_output_file,
+     process_input_file,
+     process_image_url,
++    to_media_url,
+     play
+ )
+ from pathlib import Path
+@@ -39,6 +40,7 @@ base_path = os.getenv(ENV_MINIMAX_MCP_BASE_PATH) or "~/Desktop"
+ api_host = os.getenv(ENV_MINIMAX_API_HOST)
+ resource_mode = os.getenv(ENV_RESOURCE_MODE) or RESOURCE_MODE_URL
+ fastmcp_log_level = os.getenv(ENV_FASTMCP_LOG_LEVEL) or "WARNING"
++default_video_model = os.getenv(ENV_MINIMAX_VIDEO_MODEL) or DEFAULT_T2V_MODEL
+ 
+ if not api_key:
+     raise ValueError("MINIMAX_API_KEY environment variable is required")
+@@ -333,6 +335,116 @@ def play_audio(input_file_path: str, is_url: bool = False) -> TextContent:
+         return TextContent(type="text", text=f"Successfully played audio file: {file_path}")
+ 
+ 
++def _save_video(download_url: str, task_id: str, output_directory: str | None) -> TextContent:
++    """Return the URL or download the finished video, per resource mode."""
++    if resource_mode == RESOURCE_MODE_URL:
++        return TextContent(type="text", text=f"Success. Video URL: {download_url}")
++    output_path = build_output_path(output_directory, base_path)
++    output_file_name = build_output_file("video", task_id, output_path, "mp4", True)
++    video_response = requests.get(download_url, timeout=DOWNLOAD_TIMEOUT)
++    video_response.raise_for_status()
++    with open(output_file_name, "wb") as f:
++        f.write(video_response.content)
++    return TextContent(type="text", text=f"Success. Video saved as: {output_file_name}")
++
++
++def _video_v2_failure(task: dict) -> str:
++    error = task.get("error") or {}
++    detail = ": ".join(p for p in (error.get("code"), error.get("message")) if p)
++    return f"{task.get('status')}" + (f" ({detail})" if detail else "")
++
++
++def _build_video_v2_request(
++    model: str,
++    prompt: str,
++    first_frame_image: str | None,
++    last_frame_image: str | None,
++    reference_images: list[str] | None,
++    duration: int | None,
++    resolution: str | None,
++    ratio: str | None,
++) -> dict:
++    """Build and validate a /v2/video_generation body (mirrors mmx-cli)."""
++    if len(prompt) > VIDEO_V2_MAX_PROMPT_CHARS:
++        raise MinimaxRequestError(f"{model} prompt must not exceed {VIDEO_V2_MAX_PROMPT_CHARS} characters")
++    if last_frame_image and not first_frame_image:
++        raise MinimaxRequestError("last_frame_image requires first_frame_image")
++    reference_images = reference_images or []
++    if len(reference_images) > VIDEO_V2_MAX_REFERENCE_IMAGES:
++        raise MinimaxRequestError(f"{model} accepts at most {VIDEO_V2_MAX_REFERENCE_IMAGES} reference images")
++    has_frames = bool(first_frame_image)
++    if has_frames and reference_images:
++        raise MinimaxRequestError(f"{model} frame inputs and reference inputs cannot be used together")
++
++    resolutions, default_resolution, min_duration, max_duration = VIDEO_V2_MODELS[model]
++    resolution = resolution or default_resolution
++    _validate_enum("resolution", resolution, resolutions)
++    duration = VIDEO_V2_DEFAULT_DURATION if duration is None else duration
++    _validate_range("duration", duration, min_duration, max_duration)
++    if ratio is None:
++        ratio = "adaptive" if (has_frames or reference_images) else VIDEO_V2_DEFAULT_RATIO
++    _validate_enum("ratio", ratio, VIDEO_V2_RATIOS)
++    if not (has_frames or reference_images) and ratio == "adaptive":
++        raise MinimaxRequestError(f"{model} text-to-video requires a concrete ratio; adaptive is not supported")
++
++    content: list[dict] = [{"type": "text", "text": prompt}]
++    frames = [(first_frame_image, "first_frame"), (last_frame_image, "last_frame")]
++    for source, role in frames + [(ref, "reference_image") for ref in reference_images]:
++        if source:
++            content.append({"type": "image_url", "image_url": {"url": to_media_url(source)}, "role": role})
++    return {
++        "model": model,
++        "content": content,
++        "resolution": resolution,
++        "duration": int(duration),
++        "ratio": ratio,
++    }
++
++
++def _query_video_v2(task_id: str) -> dict:
++    return api_client.get(f"/v2/query/video_generation/{task_id}").get("task") or {}
++
++
++def _generate_video_v2(
++    model: str,
++    prompt: str,
++    first_frame_image: str | None,
++    last_frame_image: str | None,
++    reference_images: list[str] | None,
++    duration: int | None,
++    resolution: str | None,
++    ratio: str | None,
++    output_directory: str | None,
++    async_mode: bool,
++) -> TextContent:
++    payload = _build_video_v2_request(
++        model, prompt, first_frame_image, last_frame_image, reference_images,
++        duration, resolution, ratio,
++    )
++    task_id = api_client.post("/v2/video_generation", json=payload).get("task_id")
++    if not task_id:
++        raise MinimaxRequestError("Failed to get task_id from response")
++    if async_mode:
++        return TextContent(
++            type="text",
++            text=f"Success. Video generation task submitted: Task ID: {task_id}. Please use `query_video_generation` with model=\"{model}\" to check the status of the task and get the result.",
++        )
++    for _ in range(VIDEO_POLL_MAX_ATTEMPTS):
++        task = _query_video_v2(task_id)
++        status = task.get("status")
++        if status == "succeeded":
++            download_url = (task.get("content") or {}).get("url")
++            if not download_url:
++                raise MinimaxRequestError(f"Missing video URL in success response for task_id: {task_id}")
++            return _save_video(download_url, task_id, output_directory)
++        if status in VIDEO_V2_FAILED_STATES:
++            raise MinimaxRequestError(f"Video generation {_video_v2_failure(task)} for task_id: {task_id}")
++        time.sleep(VIDEO_POLL_INTERVAL)
++    raise MinimaxRequestError(
++        f"Timed out waiting for task_id: {task_id}; use `query_video_generation` with model=\"{model}\" to resume"
++    )
++
++
+ @mcp.tool(
+     annotations=ToolAnnotations(
+         title="Generate Video",
+@@ -346,7 +458,7 @@ def play_audio(input_file_path: str, is_url: bool = False) -> TextContent:
+     COST WARNING: This tool makes an API call to Minimax which may incur costs. Only use when explicitly requested by the user.
+ 
+      Args:
+-        model (str, optional): The model to use. Values range ["T2V-01", "T2V-01-Director", "I2V-01", "I2V-01-Director", "I2V-01-live", "MiniMax-Hailuo-02"]. "Director" supports inserting instructions for camera movement control. "I2V" for image to video. "T2V" for text to video. "MiniMax-Hailuo-02" is the latest model with best effect, ultra-clear quality and precise response.
++        model (str, optional): The model to use. Values range ["MiniMax-H3", "MiniMax-H3-Max", "MiniMax-Hailuo-2.3", "MiniMax-Hailuo-2.3-Fast", "MiniMax-Hailuo-02", "T2V-01", "T2V-01-Director", "I2V-01", "I2V-01-Director", "I2V-01-live"]. "MiniMax-H3" (768P/2K, 4-15 s) and "MiniMax-H3-Max" (fast, 480P/768P, 5-15 s) are the newest models (Video Generation V2: frame or reference image inputs). "Director" supports inserting instructions for camera movement control. "I2V" for image to video. "T2V" for text to video. Defaults to the server's configured video model.
+         prompt (str): The prompt to generate the video from. When use Director model, the prompt supports 15 Camera Movement Instructions (Enumerated Values)
+             -Truck: [Truck left], [Truck right]
+             -Pan: [Pan left], [Pan right]
+@@ -358,8 +470,11 @@ def play_audio(input_file_path: str, is_url: bool = False) -> TextContent:
+             -Follow: [Tracking shot]
+             -Static: [Static shot]
+         first_frame_image (str): The first frame image. The model must be "I2V" Series.
+-        duration (int, optional): The duration of the video. The model must be "MiniMax-Hailuo-02". Values can be 6 and 10.
+-        resolution (str, optional): The resolution of the video. The model must be "MiniMax-Hailuo-02". Values range ["768P", "1080P"]
++        last_frame_image (str, optional): MiniMax-H3/-Max only. Last frame image (URL or local path); requires first_frame_image.
++        reference_images (list[str], optional): MiniMax-H3/-Max only. Up to 9 reference images (URLs or local paths). Cannot be combined with frame images.
++        ratio (str, optional): MiniMax-H3/-Max only. Values range ["16:9", "21:9", "4:3", "1:1", "3:4", "9:16", "adaptive"]. Text-only prompts need a concrete ratio (default "16:9"); frame/reference inputs default to "adaptive".
++        duration (int, optional): The duration of the video in seconds. "MiniMax-Hailuo-02": 6 or 10. "MiniMax-H3": integer 4-15, "MiniMax-H3-Max": 5-15 (default 5).
++        resolution (str, optional): The resolution of the video. The model must be "MiniMax-Hailuo-02". Values range ["768P", "1080P"]. "MiniMax-H3": ["768P", "2K"] (default "2K"). "MiniMax-H3-Max": ["480P", "768P"] (default "768P").
+         output_directory (str): The directory to save the video to.
+         async_mode (bool, optional): Whether to use async mode. Defaults to False. If True, the video generation task will be submitted asynchronously and the response will return a task_id. Should use `query_video_generation` tool to check the status of the task and get the result.
+     Returns:
+@@ -367,18 +482,32 @@ def play_audio(input_file_path: str, is_url: bool = False) -> TextContent:
+     """
+ )
+ def generate_video(
+-    model: str = DEFAULT_T2V_MODEL,
++    model: str | None = None,
+     prompt: str = "",
+     first_frame_image  = None,
+     duration: int = None,
+     resolution: str = None,
+     output_directory: str = None,
+-    async_mode: bool = False
++    async_mode: bool = False,
++    last_frame_image: str | None = None,
++    reference_images: list[str] | None = None,
++    ratio: str | None = None,
+ ):
++    model = model or default_video_model
+     try:
+         if not prompt:
+             raise MinimaxRequestError("Prompt is required")
+ 
++        if model in VIDEO_V2_MODELS:
++            return _generate_video_v2(
++                model, prompt, first_frame_image, last_frame_image, reference_images,
++                duration, resolution, ratio, output_directory, async_mode,
++            )
++        if last_frame_image or reference_images or ratio:
++            raise MinimaxRequestError(
++                f"last_frame_image, reference_images and ratio require one of {sorted(VIDEO_V2_MODELS)}"
++            )
++
+         # check first_frame_image
+         if first_frame_image:
+             if not isinstance(first_frame_image, str):
+@@ -498,12 +627,25 @@ def generate_video(
+     Args:
+         task_id (str): The task ID to query. Should be the task_id returned by `generate_video` tool if `async_mode` is True.
+         output_directory (str): The directory to save the video to.
++        model (str, optional): Pass "MiniMax-H3" or "MiniMax-H3-Max" for tasks created with those models (Video Generation V2). Omit for all other models.
+     Returns:
+         Text content with the status of the task.
+     """
+ )
+-def query_video_generation(task_id: str, output_directory: str = None) -> TextContent:
++def query_video_generation(task_id: str, output_directory: str = None, model: str | None = None) -> TextContent:
+     try:
++        if model in VIDEO_V2_MODELS:
++            task = _query_video_v2(task_id)
++            status = task.get("status")
++            if status in VIDEO_V2_FAILED_STATES:
++                return TextContent(type="text", text=f"Video generation {_video_v2_failure(task)} for task_id: {task_id}")
++            if status != "succeeded":
++                return TextContent(type="text", text=f"Video generation task is still {status or 'processing'}: Task ID: {task_id}")
++            download_url = (task.get("content") or {}).get("url")
++            if not download_url:
++                raise MinimaxRequestError(f"Missing video URL in success response for task_id: {task_id}")
++            return _save_video(download_url, task_id, output_directory)
++
+         file_id = None
+         response_data = api_client.get(f"/v1/query/video_generation?task_id={task_id}")
+         status = response_data.get("status")
+@@ -549,6 +691,11 @@ def query_video_generation(task_id: str, output_directory: str = None) -> TextCo
+             type="text",
+             text=f"Failed to query video generation status: {str(e)}"
+         )
++    except (IOError, requests.RequestException) as e:
++        return TextContent(
++            type="text",
++            text=f"Failed to handle video file: {str(e)}"
++        )
+ 
+ 
+ @mcp.tool(
+diff --git a/minimax_mcp/utils.py b/minimax_mcp/utils.py
+index 2ace557..020ee56 100644
+--- a/minimax_mcp/utils.py
++++ b/minimax_mcp/utils.py
+@@ -258,3 +258,21 @@ def process_image_url(image_url: str) -> str:
+             raise MinimaxRequestError(f"Failed to read local image file: {str(e)}")
+ 
+ 
++def to_media_url(source: str) -> str:
++    """Return a URL MiniMax accepts for a media input.
++
++    http(s)://, data: and mm_file:// references pass through untouched; a
++    local path is inlined as a base64 data URL with a MIME type guessed from
++    its extension.
++    """
++    import mimetypes
++
++    if source.startswith(("http://", "https://", "data:", "mm_file://")):
++        return source
++    path = Path(os.path.expanduser(source))
++    if not path.is_file():
++        raise MinimaxRequestError(f"Media file does not exist: {source}")
++    mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
++    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
++    return f"data:{mime};base64,{encoded}"
++
+diff --git a/tests/test_server.py b/tests/test_server.py
+index 185bb7d..c8de465 100644
+--- a/tests/test_server.py
++++ b/tests/test_server.py
+@@ -3,6 +3,7 @@ import os
+ import sys
+ 
+ import anyio
++from mcp.types import TextContent
+ 
+ 
+ os.environ.setdefault("MINIMAX_API_KEY", "test-api-key")
+diff --git a/tests/test_validators.py b/tests/test_validators.py
+index 26145ec..b435b3d 100644
+--- a/tests/test_validators.py
++++ b/tests/test_validators.py
+@@ -138,7 +138,7 @@ class TestTextToAudioValidation:
+ 
+     def test_text_to_audio_rejects_invalid_format(self):
+         with pytest.raises(MinimaxValidationError):
+-            _validate_enum("format", "wav", VALID_FORMATS)
++            _validate_enum("format", "ogg", VALID_FORMATS)
+ 
+     def test_text_to_audio_rejects_invalid_channel(self):
+         with pytest.raises(MinimaxValidationError):
+diff --git a/tests/test_video_v2.py b/tests/test_video_v2.py
+new file mode 100644
+index 0000000..a666a6c
+--- /dev/null
++++ b/tests/test_video_v2.py
+@@ -0,0 +1,107 @@
++import importlib
++import os
++
++import pytest
++
++os.environ.setdefault("MINIMAX_API_KEY", "test-api-key")
++os.environ.setdefault("MINIMAX_API_HOST", "https://api.example.invalid")
++server = importlib.import_module("minimax_mcp.server")
++from minimax_mcp.exceptions import MinimaxAPIError  # noqa: E402
++
++
++def build(model="MiniMax-H3", prompt="a cat", **kw):
++    args = dict(first_frame_image=None, last_frame_image=None, reference_images=None,
++                duration=None, resolution=None, ratio=None)
++    args.update(kw)
++    return server._build_video_v2_request(model, prompt, **args)
++
++
++def test_text_to_video_defaults():
++    body = build()
++    assert body == {
++        "model": "MiniMax-H3",
++        "content": [{"type": "text", "text": "a cat"}],
++        "resolution": "2K",
++        "duration": 5,
++        "ratio": "16:9",
++    }
++
++
++def test_h3_max_defaults_to_768p_and_rejects_2k():
++    assert build(model="MiniMax-H3-Max")["resolution"] == "768P"
++    with pytest.raises(MinimaxAPIError):
++        build(model="MiniMax-H3-Max", resolution="2K")
++    with pytest.raises(MinimaxAPIError):
++        build(model="MiniMax-H3-Max", duration=4)
++
++
++def test_frames_default_to_adaptive_and_keep_roles():
++    body = build(first_frame_image="https://x/a.png", last_frame_image="https://x/b.png")
++    assert body["ratio"] == "adaptive"
++    assert [c.get("role") for c in body["content"]] == [None, "first_frame", "last_frame"]
++
++
++def test_local_reference_image_is_inlined(tmp_path):
++    img = tmp_path / "ref.png"
++    img.write_bytes(b"\x89PNG")
++    body = build(reference_images=[str(img)])
++    assert body["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
++    assert body["content"][1]["role"] == "reference_image"
++
++
++@pytest.mark.parametrize("kw", [
++    dict(ratio="adaptive"),
++    dict(duration=16),
++    dict(last_frame_image="https://x/b.png"),
++    dict(first_frame_image="https://x/a.png", reference_images=["https://x/r.png"]),
++    dict(reference_images=["https://x/r.png"] * 10),
++])
++def test_invalid_requests_rejected(kw):
++    with pytest.raises(MinimaxAPIError):
++        build(**kw)
++
++
++def test_generate_video_v2_polls_v2_endpoint(monkeypatch):
++    calls = []
++
++    def fake_post(endpoint, **kw):
++        calls.append(("POST", endpoint))
++        return {"task_id": "t1"}
++
++    def fake_get(endpoint, **kw):
++        calls.append(("GET", endpoint))
++        return {"task": {"status": "succeeded", "content": {"url": "https://cdn/v.mp4"}}}
++
++    monkeypatch.setattr(server.api_client, "post", fake_post)
++    monkeypatch.setattr(server.api_client, "get", fake_get)
++    monkeypatch.setattr(server, "resource_mode", "url")
++    result = server.generate_video(model="MiniMax-H3", prompt="a cat")
++    assert result.text == "Success. Video URL: https://cdn/v.mp4"
++    assert calls == [("POST", "/v2/video_generation"), ("GET", "/v2/query/video_generation/t1")]
++
++
++def test_query_video_generation_v2_reports_failure(monkeypatch):
++    monkeypatch.setattr(server.api_client, "get", lambda e, **kw: {
++        "task": {"status": "failed", "error": {"code": "E1", "message": "boom"}}})
++    result = server.query_video_generation("t1", model="MiniMax-H3")
++    assert "failed (E1: boom)" in result.text
++
++
++def test_v2_only_params_rejected_for_legacy_model():
++    result = server.generate_video(model="MiniMax-Hailuo-2.3", prompt="a cat", ratio="1:1")
++    assert result.text.startswith("Failed to generate video:")
++
++
++def test_missing_base_resp_is_success(monkeypatch):
++    class Resp:
++        headers = {}
++        def raise_for_status(self): pass
++        def json(self): return {"task_id": "t1"}
++    seen = {}
++    def fake_request(method, url, **kw):
++        seen.update(kw)
++        return Resp()
++    monkeypatch.setattr(server.api_client.session, "request", fake_request)
++    assert server.api_client.post("/v2/video_generation", json={})["task_id"] == "t1"
++    assert seen["timeout"] == server.REQUEST_TIMEOUT
++    assert "Content-Type" not in server.api_client.session.headers

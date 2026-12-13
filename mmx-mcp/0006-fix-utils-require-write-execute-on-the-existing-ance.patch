@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Osamaali313 <86572800+Osamaali313@users.noreply.github.com>
+Date: Mon, 15 Jun 2026 23:30:02 +0300
+Subject: [PATCH] fix(utils): require write+execute on the existing ancestor
+ directory
+
+Address review: creating a child entry in a directory needs both write and
+search (execute) permission, so check os.W_OK | os.X_OK on the nearest
+existing ancestor (always a directory) rather than os.W_OK alone. No change
+on platforms where directories are always searchable; on POSIX it avoids a
+false positive for a write-but-not-executable directory.
+
+(cherry picked from commit e5f0ab82f2a37886210f0e005a86367337ff0751)
+---
+ minimax_mcp/utils.py | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/minimax_mcp/utils.py b/minimax_mcp/utils.py
+index 80b63a3..3396d1e 100644
+--- a/minimax_mcp/utils.py
++++ b/minimax_mcp/utils.py
+@@ -16,11 +16,14 @@ def is_file_writeable(path: Path) -> bool:
+         return os.access(path, os.W_OK)
+     # The path does not exist yet. Callers create it with
+     # ``mkdir(parents=True)``, which may create several missing levels, so
+-    # check writeability of the nearest existing ancestor rather than only the
+-    # immediate parent (which is itself missing for a multi-level new path).
++    # check the nearest existing ancestor (the directory ``mkdir`` will
++    # actually create entries in) rather than only the immediate parent (which
++    # is itself missing for a multi-level new path). Creating a child in a
++    # directory needs both write and search (execute) permission, so check
++    # ``W_OK | X_OK``.
+     for ancestor in path.parents:
+         if ancestor.exists():
+-            return os.access(ancestor, os.W_OK)
++            return os.access(ancestor, os.W_OK | os.X_OK)
+     return False
+ 
+ 

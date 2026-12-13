@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Sveinbj=C3=B6rn=20Geirsson?= <claude@sveinbjorn.dev>
+Date: Sun, 4 Oct 2026 14:04:11 +0000
+Subject: [PATCH] fix(client): thread-safe requests, timeouts on all HTTP I/O
+
+- Stop mutating the shared requests.Session Content-Type header per call.
+  MCP SDK v2 runs sync tools in worker threads, so under SSE/HTTP two
+  concurrent tool calls (e.g. voice_clone upload + text_to_audio) could
+  race on that header. requests sets Content-Type correctly per call.
+- Default 60s timeout on API calls, 300s on media downloads (ideas from
+  the alfonsodg fork, 63cfabd); previously every call could hang forever.
+- Treat a missing base_resp as success so V2 endpoints, which only report
+  errors via HTTP status, are usable.
+---
+ minimax_mcp/client.py | 21 ++++++++++-----------
+ minimax_mcp/const.py  |  4 ++++
+ minimax_mcp/server.py | 14 ++++++++------
+ minimax_mcp/utils.py  |  2 +-
+ 4 files changed, 23 insertions(+), 18 deletions(-)
+
+diff --git a/minimax_mcp/client.py b/minimax_mcp/client.py
+index 41988d2..72af48c 100644
+--- a/minimax_mcp/client.py
++++ b/minimax_mcp/client.py
+@@ -2,6 +2,7 @@
+ 
+ import requests
+ from typing import Any, Dict
++from minimax_mcp.const import REQUEST_TIMEOUT
+ from minimax_mcp.exceptions import MinimaxAuthError, MinimaxRequestError
+ 
+ class MinimaxAPIClient:
+@@ -44,15 +45,11 @@ class MinimaxAPIClient:
+         """
+         url = f"{self.api_host}{endpoint}"
+         
+-        # Set Content-Type based on whether files are being uploaded
+-        files = kwargs.get('files')
+-        if not files:
+-            self.session.headers['Content-Type'] = 'application/json'
+-        else:
+-            # Remove Content-Type header for multipart/form-data
+-            # requests library will set it automatically with the correct boundary
+-            self.session.headers.pop('Content-Type', None)
+-        
++        # requests derives Content-Type per call (application/json for json=,
++        # multipart boundary for files=). Never mutate the shared session
++        # headers here: tools run concurrently in worker threads.
++        kwargs.setdefault('timeout', REQUEST_TIMEOUT)
++
+         try:
+             response = self.session.request(method, url, **kwargs)
+             
+@@ -62,8 +59,10 @@ class MinimaxAPIClient:
+             data = response.json()
+             
+             # Check API-specific error codes
+-            base_resp = data.get("base_resp", {})
+-            if base_resp.get("status_code") != 0:
++            # V2 endpoints (e.g. /v2/video_generation) omit base_resp
++            # entirely and signal errors through the HTTP status instead.
++            base_resp = data.get("base_resp") or {}
++            if base_resp.get("status_code", 0) != 0:
+                 match base_resp.get("status_code"):
+                     case 1004:
+                         raise MinimaxAuthError(
+diff --git a/minimax_mcp/const.py b/minimax_mcp/const.py
+index b8ee130..1622c69 100644
+--- a/minimax_mcp/const.py
++++ b/minimax_mcp/const.py
+@@ -41,3 +41,7 @@ VOLUME_MIN, VOLUME_MAX = 0, 10
+ PITCH_MIN, PITCH_MAX = -12, 12
+ CHANNEL_MIN, CHANNEL_MAX = 1, 2
+ IMAGE_N_MIN, IMAGE_N_MAX = 1, 9
++
++# HTTP timeouts (seconds): API calls vs. media downloads
++REQUEST_TIMEOUT = 60
++DOWNLOAD_TIMEOUT = 300
+diff --git a/minimax_mcp/server.py b/minimax_mcp/server.py
+index 353920b..575ddcb 100644
+--- a/minimax_mcp/server.py
++++ b/minimax_mcp/server.py
+@@ -239,7 +239,7 @@ def voice_clone(
+         # step1: upload file
+         if is_url:
+             # download file from url
+-            response = requests.get(file, stream=True)
++            response = requests.get(file, stream=True, timeout=DOWNLOAD_TIMEOUT)
+             response.raise_for_status()
+             files = {'file': ('audio_file.mp3', response.raw, 'audio/mpeg')}
+             data = {'purpose': 'voice_clone'}
+@@ -284,7 +284,7 @@ def voice_clone(
+         output_path.parent.mkdir(parents=True, exist_ok=True)
+         
+         with open(output_path / output_file_name, "wb") as f:
+-            f.write(requests.get(response_data.get("demo_audio")).content)
++            f.write(requests.get(response_data.get("demo_audio"), timeout=DOWNLOAD_TIMEOUT).content)
+ 
+         return TextContent(
+             type="text",
+@@ -322,7 +322,9 @@ def voice_clone(
+ )
+ def play_audio(input_file_path: str, is_url: bool = False) -> TextContent:
+     if is_url:
+-        play(requests.get(input_file_path).content)
++        response = requests.get(input_file_path, timeout=DOWNLOAD_TIMEOUT)
++        response.raise_for_status()
++        play(response.content)
+         return TextContent(type="text", text=f"Successfully played audio file: {input_file_path}")
+     else:
+         file_path = process_input_file(input_file_path)
+@@ -455,7 +457,7 @@ def generate_video(
+         output_file_name = build_output_file("video", task_id, output_path, "mp4", True)
+         output_path.parent.mkdir(parents=True, exist_ok=True)
+ 
+-        video_response = requests.get(download_url)
++        video_response = requests.get(download_url, timeout=DOWNLOAD_TIMEOUT)
+         video_response.raise_for_status()
+         
+         with open(output_path / output_file_name, "wb") as f:
+@@ -532,7 +534,7 @@ def query_video_generation(task_id: str, output_directory: str = None) -> TextCo
+         output_file_name = build_output_file("video", task_id, output_path, "mp4", True)
+         output_path.parent.mkdir(parents=True, exist_ok=True)
+ 
+-        video_response = requests.get(download_url)
++        video_response = requests.get(download_url, timeout=DOWNLOAD_TIMEOUT)
+         video_response.raise_for_status()
+ 
+         with open(output_path / output_file_name, "wb") as f:
+@@ -612,7 +614,7 @@ def text_to_image(
+             output_file_name = build_output_file("image", f"{i}_{prompt}", output_path, "jpg")
+             output_path.parent.mkdir(parents=True, exist_ok=True)
+             
+-            image_response = requests.get(image_url)
++            image_response = requests.get(image_url, timeout=DOWNLOAD_TIMEOUT)
+             image_response.raise_for_status()
+             
+             with open(output_file_name, 'wb') as f:
+diff --git a/minimax_mcp/utils.py b/minimax_mcp/utils.py
+index 3396d1e..2ace557 100644
+--- a/minimax_mcp/utils.py
++++ b/minimax_mcp/utils.py
+@@ -206,7 +206,7 @@ def process_image_url(image_url: str) -> str:
+     # Handle HTTP/HTTPS URLs
+     if image_url.startswith(("http://", "https://")):
+         try:
+-            image_response = requests.get(image_url)
++            image_response = requests.get(image_url, timeout=DOWNLOAD_TIMEOUT)
+             image_response.raise_for_status()
+             image_data = image_response.content
+             

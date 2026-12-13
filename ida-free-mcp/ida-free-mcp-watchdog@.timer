@@ -1,0 +1,16 @@
+[Unit]
+Description=Periodic health check for IDA Free MCP server %f
+# pulled in by ida-free-mcp@%i.service (Wants=); stops together with it
+BindsTo=ida-free-mcp@%i.service
+After=ida-free-mcp@%i.service
+# no implicit Before=timers.target: that + After=<service> is an ordering cycle
+# (services start after basic.target, which waits for timers.target)
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Sveinbj=C3=B6rn=20Geirsson?= <claude@sveinbjorn.dev>
+Date: Sun, 4 Oct 2026 14:03:22 +0000
+Subject: [PATCH] fix: handle empty text_to_audio errors consistently
+
+(cherry picked from commit 48be654cf4e47645c2a64642c6b0de6b63dbe404, PR #90;
+test adapted to the upstream SDK v2 test_server.py)
+---
+ minimax_mcp/server.py |  6 +++---
+ tests/test_server.py  | 10 ++++++++++
+ 2 files changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/minimax_mcp/server.py b/minimax_mcp/server.py
+index 06226a0..062504c 100644
+--- a/minimax_mcp/server.py
++++ b/minimax_mcp/server.py
+@@ -89,9 +89,6 @@ def text_to_audio(
+     format: str = DEFAULT_FORMAT,
+     language_boost: str = DEFAULT_LANGUAGE_BOOST,
+ ):
+-    if not text:
+-        raise MinimaxRequestError("Text is required.")
+-
+     payload = {
+         "model": model,
+         "text": text,
+@@ -113,6 +110,9 @@ def text_to_audio(
+     if resource_mode == RESOURCE_MODE_URL:
+         payload["output_format"] = "url"
+     try:
++        if not text:
++            raise MinimaxRequestError("Text is required.")
++
+         response_data = api_client.post("/v1/t2a_v2", json=payload)
+         audio_data = response_data.get('data', {}).get('audio', '')
+         
+diff --git a/tests/test_server.py b/tests/test_server.py
+index fb5e394..185bb7d 100644
+--- a/tests/test_server.py
++++ b/tests/test_server.py
+@@ -23,6 +23,8 @@ EXPECTED_TOOLS = {
+     "query_video_generation",
+     "text_to_image",
+     "voice_design",
++    "coding_plan_search",
++    "coding_plan_vlm",
+ }
+ 
+ 
+@@ -75,3 +77,11 @@ def test_tool_call_uses_mocked_api(monkeypatch):
+             assert "test-voice" in result.content[0].text
+ 
+     anyio.run(exercise_tool)
++
++
++def test_text_to_audio_returns_text_content_for_empty_text(monkeypatch):
++    result = server.text_to_audio(text="")
++
++    assert isinstance(result, TextContent)
++    assert result.type == "text"
++    assert result.text == "Failed to generate audio: Text is required."

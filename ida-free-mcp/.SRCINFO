@@ -1,0 +1,32 @@
+pkgbase = ida-free-mcp
+	pkgdesc = Native MCP server plugin for IDA Free (loopback-hardened, with systemd units)
+	pkgver = 1.1.3
+	pkgrel = 4
+	url = https://github.com/0xshlomil/ida-free-mcp
+	arch = x86_64
+	license = MIT
+	makedepends = git
+	makedepends = cmake
+	makedepends = ninja
+	depends = ida-free>=9.5
+	depends = glibc
+	depends = libgcc
+	depends = libstdc++
+	depends = curl
+	depends = bash
+	source = ida-free-mcp::git+https://github.com/0xshlomil/ida-free-mcp.git#tag=v1.1.3
+	source = ida-sdk::git+https://github.com/HexRaysSA/ida-sdk.git#tag=v9.5.0-release
+	source = localhost-guard-autostart.patch
+	source = healthcheck
+	source = ida-free-mcp@.service
+	source = ida-free-mcp-watchdog@.service
+	source = ida-free-mcp-watchdog@.timer
+	sha256sums = e1d970b095e95da9deed7aa23f6a34aac12e5e8ad5a49fdc1199d7a72ed53f3b
+	sha256sums = 90e8a8f682a17b8bc1cbd6940a0f8ad96e2789d175cb329632535aa3a26ce8a7
+	sha256sums = 32075ecac6e636f0f1e248b912630caa47278388d16983b121f4c38e2a348d58
+	sha256sums = 0c58b07fe76b280ba4b023bab4d780170fba3690cc0427bceb6efa6e464093b1
+	sha256sums = c21dd9eaf0f0631bf1299d350f4ca7aa82d58cd8eacd52bbf71d91060951ec11
+	sha256sums = a7ef3745a88b1616ea42c305d44a6b731e0c6993e248f300c8834ca15c51ef52
+	sha256sums = a32aacdfd71ce89b032c2723bc7ca5b657e8a6fb35e61ce03444affd66e48c00
+
+pkgname = ida-free-mcp

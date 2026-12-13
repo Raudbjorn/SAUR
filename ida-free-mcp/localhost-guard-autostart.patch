@@ -1,0 +1,191 @@
+diff --git a/src/plugin.cpp b/src/plugin.cpp
+index 7aadf0d..709b887 100644
+--- a/src/plugin.cpp
++++ b/src/plugin.cpp
+@@ -1,5 +1,8 @@
+ #include "ida_pre.h"
+ 
++#include <atomic>
++#include <csignal>
++
+ #include "plugin.h"
+ #include "mcp.h"
+ #include "server.h"
+@@ -122,7 +125,11 @@ struct McpPlugmod : public plugmod_t {
+     std::unique_ptr<mcp::McpProtocol> protocol;
+     std::unique_ptr<server::McpHttpServer> http_server;
+ 
+-    static constexpr const char* HOST = "0.0.0.0";
++    // Loopback by default: the server is unauthenticated and exposes
++    // patch/rename/memory tools. Override with IDA_MCP_HOST if you really
++    // need remote access (and firewall it).
++    static constexpr const char* DEFAULT_HOST = "127.0.0.1";
++    std::string host_ = DEFAULT_HOST;
+     static constexpr int DEFAULT_PORT = 13337;
+ 
+     McpPlugmod() = default;
+@@ -148,6 +155,10 @@ struct McpPlugmod : public plugmod_t {
+         // Clean up stale instance files from crashed sessions
+         cleanup_stale_instances();
+ 
++        if (const char* host_env = std::getenv("IDA_MCP_HOST"); host_env && *host_env) {
++            host_ = host_env;
++        }
++
+         // Determine port (env var or default)
+         int port = DEFAULT_PORT;
+         const char* port_env = std::getenv("IDA_MCP_PORT");
+@@ -177,7 +188,7 @@ struct McpPlugmod : public plugmod_t {
+ 
+         // Start HTTP server (auto-increments port if in use)
+         http_server = std::make_unique<server::McpHttpServer>(*protocol);
+-        if (!http_server->start(HOST, port)) {
++        if (!http_server->start(host_, port)) {
+             msg("[MCP] Error: Failed to start server on port range %d-%d\n",
+                 port, port + 10);
+             http_server.reset();
+@@ -188,7 +199,7 @@ struct McpPlugmod : public plugmod_t {
+         // Use the actual bound port for download URLs
+         int actual_port = http_server->port();
+         char url_buf[256];
+-        qsnprintf(url_buf, sizeof(url_buf), "http://%s:%d", HOST, actual_port);
++        qsnprintf(url_buf, sizeof(url_buf), "http://%s:%d", host_.c_str(), actual_port);
+         protocol->set_download_base_url(url_buf);
+ 
+         // Write instance registry file
+@@ -203,9 +214,57 @@ struct McpPlugmod : public plugmod_t {
+ // Plugin Descriptor
+ // ═══════════════════════════════════════════════════════════════════
+ 
++
++// ═══════════════════════════════════════════════════════════════════
++// Graceful shutdown for service mode (IDA_MCP_AUTOSTART=1)
++// ═══════════════════════════════════════════════════════════════════
++// IDA's default SIGTERM disposition kills the process with the database
++// still unpacked (.id0/.id1/...), losing all changes and leaving a database
++// that raises a modal "not closed properly" prompt on the next headless start.
++// The handler only sets a flag (async-signal-safe); an IDA UI timer on the
++// main thread then saves, marks the unpacked files for deletion, and exits
++// through IDA's normal close path, which packs the .i64.
++namespace {
++std::atomic<bool> g_term_requested{false};
++qtimer_t g_term_timer = nullptr;
++constexpr int TERM_POLL_MS = 250;
++
++void on_sigterm(int) { g_term_requested.store(true, std::memory_order_relaxed); }
++
++int idaapi term_poll(void*) {
++    if (!g_term_requested.load(std::memory_order_relaxed)) return TERM_POLL_MS;
++    msg("[MCP] SIGTERM received: saving database and exiting\n");
++    if (!save_database(nullptr, 0)) msg("[MCP] Warning: save_database failed\n");
++    set_database_flag(DBFL_KILL);
++    qexit(0);
++}
++
++void install_graceful_term() {
++#ifndef _WIN32
++    struct sigaction sa {};
++    sa.sa_handler = on_sigterm;
++    sigemptyset(&sa.sa_mask);
++    sigaction(SIGTERM, &sa, nullptr);
++#else
++    std::signal(SIGTERM, on_sigterm);
++#endif
++    if (!g_term_timer) g_term_timer = register_timer(TERM_POLL_MS, term_poll, nullptr);
++}
++} // namespace
++
+ static plugmod_t* idaapi init() {
+-    msg("[MCP] Native plugin loaded, use Edit -> Plugins -> MCP (Ctrl+Alt+M) to start the server\n");
+-    return new McpPlugmod();
++    auto* mod = new McpPlugmod();
++    // IDA_MCP_AUTOSTART=1: start the server as soon as a database is open,
++    // for unattended/service use (no Ctrl+Alt+M needed).
++    const char* autostart = std::getenv("IDA_MCP_AUTOSTART");
++    if (autostart && std::string(autostart) == "1") {
++        msg("[MCP] IDA_MCP_AUTOSTART=1, starting server\n");
++        install_graceful_term();
++        mod->run(0);
++    } else {
++        msg("[MCP] Native plugin loaded, use Edit -> Plugins -> MCP (Ctrl+Alt+M) to start the server\n");
++    }
++    return mod;
+ }
+ 
+ #ifdef _WIN32
+diff --git a/src/server.cpp b/src/server.cpp
+index e155400..6196872 100644
+--- a/src/server.cpp
++++ b/src/server.cpp
+@@ -185,6 +185,22 @@ void McpHttpServer::stop() {
+     LOG_MSG("[MCP] Server stopped\n");
+ }
+ 
++namespace {
++// Hostname part of a Host header / origin authority ("[::1]:13337" -> "::1").
++std::string authority_hostname(std::string a) {
++    if (!a.empty() && a.front() == '[') {
++        auto close = a.find(']');
++        return close == std::string::npos ? std::string{} : a.substr(1, close - 1);
++    }
++    auto colon = a.find(':');
++    return colon == std::string::npos ? a : a.substr(0, colon);
++}
++
++bool is_loopback_name(const std::string& h) {
++    return h == "localhost" || h == "127.0.0.1" || h == "::1";
++}
++} // namespace
++
+ bool McpHttpServer::is_cors_allowed(const std::string& origin) const {
+     if (origin.empty()) return false;
+ 
+@@ -193,14 +209,7 @@ bool McpHttpServer::is_cors_allowed(const std::string& origin) const {
+     auto scheme_end = origin.find("://");
+     if (scheme_end == std::string::npos) return false;
+ 
+-    std::string host_part = origin.substr(scheme_end + 3);
+-    // Remove port if present
+-    auto colon = host_part.find(':');
+-    std::string hostname = (colon != std::string::npos)
+-                           ? host_part.substr(0, colon)
+-                           : host_part;
+-
+-    return hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1";
++    return is_loopback_name(authority_hostname(origin.substr(scheme_end + 3)));
+ }
+ 
+ std::set<std::string> McpHttpServer::parse_extensions(const std::string& query_string) {
+@@ -223,6 +232,32 @@ std::set<std::string> McpHttpServer::parse_extensions(const std::string& query_s
+ }
+ 
+ void McpHttpServer::setup_routes() {
++    // ── Request guard ───────────────────────────────────────────
++    // CORS only stops browsers from *reading* responses; it does not stop a
++    // web page from *sending* requests. Reject any request carrying a
++    // non-loopback Origin (CSRF from a visited page) or a non-loopback Host
++    // header (DNS rebinding). Non-browser MCP clients send neither an Origin
++    // nor a foreign Host, so they are unaffected. Set IDA_MCP_ALLOW_ANY_HOST=1
++    // to disable the Host check when deliberately binding a remote interface.
++    server_->set_pre_routing_handler(
++        [this](const httplib::Request& req, httplib::Response& res) {
++            const std::string origin = req.get_header_value("Origin");
++            if (!origin.empty() && !is_cors_allowed(origin)) {
++                res.status = 403;
++                res.set_content("forbidden origin\n", "text/plain");
++                return httplib::Server::HandlerResponse::Handled;
++            }
++            const char* any_host = std::getenv("IDA_MCP_ALLOW_ANY_HOST");
++            const bool host_check = !(any_host && std::string(any_host) == "1");
++            if (host_check &&
++                !is_loopback_name(authority_hostname(req.get_header_value("Host")))) {
++                res.status = 403;
++                res.set_content("forbidden host\n", "text/plain");
++                return httplib::Server::HandlerResponse::Handled;
++            }
++            return httplib::Server::HandlerResponse::Unhandled;
++        });
++
+     // ── OPTIONS (CORS preflight) ────────────────────────────────
+     server_->Options(".*", [this](const httplib::Request& req, httplib::Response& res) {
+         std::string origin = req.get_header_value("Origin");

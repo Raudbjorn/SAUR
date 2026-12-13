@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xiaose <xiaose@minmaxi.com>
+Date: Sun, 16 Nov 2025 14:59:51 +0800
+Subject: [PATCH] feat: add cost warning
+
+(cherry picked from commit 299fb45e151c4400d859da6b59808add5a4e32c0)
+---
+ minimax_mcp/server.py | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/minimax_mcp/server.py b/minimax_mcp/server.py
+index 56ebb1a..af5098d 100644
+--- a/minimax_mcp/server.py
++++ b/minimax_mcp/server.py
+@@ -649,12 +649,14 @@ def voice_design(
+ 
+ 
+ @mcp.tool(
+-    description="""Search for coding-related information using a search query.
++    description="""Search for information using a search query.
+     
+     This tool performs web searches and returns organic search results along with related search queries.
+     
++    COST WARNING: This tool makes an API call to Minimax which may incur costs. Only use when explicitly requested by the user.
++
+     Args:
+-        query (str): The search query string to find coding-related information.
++        query (str): The search query string.
+         
+     Returns:
+         Text content with search results in JSON format. The response structure is:
+@@ -708,7 +710,7 @@ def coding_plan_search(
+ 
+ 
+ @mcp.tool(
+-    description="""Analyze an image using vision language model (VLM) for coding-related tasks.
++    description="""Analyze an image using vision language model (VLM).
+     
+     This tool uses a vision language model to analyze images based on a text prompt.
+     

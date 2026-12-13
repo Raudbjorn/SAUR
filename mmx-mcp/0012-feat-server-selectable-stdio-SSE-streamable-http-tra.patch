@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Sveinbj=C3=B6rn=20Geirsson?= <claude@sveinbjorn.dev>
+Date: Sun, 4 Oct 2026 14:04:24 +0000
+Subject: [PATCH] feat(server): selectable stdio/SSE/streamable-http transport
+
+--transport/--host/--port (or MINIMAX_MCP_TRANSPORT/HOST/PORT) choose how
+the server is exposed; stdio stays the default. Network transports bind
+127.0.0.1:8765 by default, where SDK v2 auto-enables DNS-rebinding
+protection. The startup banner now goes to stderr so it no longer
+corrupts the stdio JSON-RPC stream.
+---
+ minimax_mcp/const.py  |  9 +++++++++
+ minimax_mcp/server.py | 33 ++++++++++++++++++++++++++++++---
+ 2 files changed, 39 insertions(+), 3 deletions(-)
+
+diff --git a/minimax_mcp/const.py b/minimax_mcp/const.py
+index 1622c69..f7beaf1 100644
+--- a/minimax_mcp/const.py
++++ b/minimax_mcp/const.py
+@@ -45,3 +45,12 @@ IMAGE_N_MIN, IMAGE_N_MAX = 1, 9
+ # HTTP timeouts (seconds): API calls vs. media downloads
+ REQUEST_TIMEOUT = 60
+ DOWNLOAD_TIMEOUT = 300
++
++# Transport selection (CLI flags take precedence over these)
++ENV_MCP_TRANSPORT = "MINIMAX_MCP_TRANSPORT"
++ENV_MCP_HOST = "MINIMAX_MCP_HOST"
++ENV_MCP_PORT = "MINIMAX_MCP_PORT"
++TRANSPORTS = ("stdio", "sse", "streamable-http")
++DEFAULT_TRANSPORT = "stdio"
++DEFAULT_MCP_HOST = "127.0.0.1"
++DEFAULT_MCP_PORT = 8765
+diff --git a/minimax_mcp/server.py b/minimax_mcp/server.py
+index 575ddcb..98954ce 100644
+--- a/minimax_mcp/server.py
++++ b/minimax_mcp/server.py
+@@ -854,9 +854,36 @@ def coding_plan_vlm(
+ 
+ 
+ def main():
+-    print("Starting Minimax MCP server")
+-    """Run the Minimax MCP server"""
+-    mcp.run()
++    """Run the Minimax MCP server over stdio, SSE or streamable HTTP."""
++    import argparse
++    import sys
++
++    parser = argparse.ArgumentParser(prog="minimax-mcp", description="MiniMax MCP server")
++    parser.add_argument(
++        "--transport",
++        choices=TRANSPORTS,
++        default=os.getenv(ENV_MCP_TRANSPORT) or DEFAULT_TRANSPORT,
++        help=f"MCP transport (env {ENV_MCP_TRANSPORT}, default {DEFAULT_TRANSPORT})",
++    )
++    parser.add_argument(
++        "--host",
++        default=os.getenv(ENV_MCP_HOST) or DEFAULT_MCP_HOST,
++        help=f"bind address for sse/streamable-http (env {ENV_MCP_HOST})",
++    )
++    parser.add_argument(
++        "--port",
++        type=int,
++        default=int(os.getenv(ENV_MCP_PORT) or DEFAULT_MCP_PORT),
++        help=f"listen port for sse/streamable-http (env {ENV_MCP_PORT})",
++    )
++    args = parser.parse_args()
++
++    # stdout belongs to the JSON-RPC stream in stdio mode; log to stderr.
++    print(f"Starting Minimax MCP server ({args.transport})", file=sys.stderr, flush=True)
++    if args.transport == "stdio":
++        mcp.run()
++    else:
++        mcp.run(args.transport, host=args.host, port=args.port)
+ 
+ 
+ if __name__ == "__main__":
