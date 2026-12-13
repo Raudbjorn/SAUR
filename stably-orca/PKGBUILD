@@ -1,11 +1,14 @@
 # Maintainer: Sveinbjörn Geirsson <sveinbjorn@massif.network>
+# Source: cyrus123456/orca v1.4.187-fork (95dd311baaf8e6fb448b14231d9c66a91f0abe88)
+# Why this fork: only unique fork with a real release tag + custom CLI agents;
+# rudironsoni v1.4.187 is identical to upstream; JCodesMore is stuck on 1.4.144.
 
 pkgname=stably-orca
-pkgver=1.4.187
+pkgver=1.4.187.fork
 pkgrel=1
-pkgdesc='Stably AI Orca agentic coding IDE and headless runtime (built from source)'
+pkgdesc='Stably AI Orca (cyrus123456 fork) with custom CLI agents, built from source'
 arch=('x86_64')
-url='https://github.com/stablyai/orca'
+url='https://github.com/cyrus123456/orca'
 license=('MIT')
 provides=("orca-ide=${pkgver}")
 conflicts=('stably-orca-bin' 'stably-orca-git' 'orca-ide' 'orca-ide-bin')
@@ -58,13 +61,15 @@ options=('!strip' '!debug')
 _pnpmver=10.24.0
 _electronmajor=43
 _nvm_node_path='/home/svnbjrn/.nvm/versions/node/v24.15.0/bin'
+_tag='v1.4.187-fork'
+_srcname='orca'
 
 source=(
-  "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+  "$_srcname::git+https://github.com/cyrus123456/orca.git#tag=$_tag"
   "pnpm-$_pnpmver.tgz::https://registry.npmjs.org/pnpm/-/pnpm-$_pnpmver.tgz"
   '.nvmrc'
 )
-sha256sums=('d85bbae5e35e24ff4855f9d6c3c90702a0b3974f19b26609442e51e57c955650'
+sha256sums=('SKIP'
             '196f4bd174ebcbd99786b33452f144cb2dc32ef4e7138ed44491e9d43d702d75'
             'SKIP')
 noextract=("pnpm-$_pnpmver.tgz")
@@ -97,8 +102,18 @@ prepare() {
   install -d "$srcdir/pnpm"
   bsdtar -xf "$srcdir/pnpm-$_pnpmver.tgz" --strip-components 1 -C "$srcdir/pnpm"
 
-  cd "$srcdir/orca-$pkgver"
+  cd "$srcdir/$_srcname"
 
+  # Fork package.json still says 1.4.178-rc.2; pin the tag version so the
+  # packaged app does not lie about what it is.
+  python - <<'PY'
+from pathlib import Path
+import json
+path = Path("package.json")
+pkg = json.loads(path.read_text())
+pkg["version"] = "1.4.187-fork"
+path.write_text(json.dumps(pkg, indent=2) + "\n")
+PY
   # Why: the upstream glibc-floor check aborts the build when an Arch-rebuilt
   # node-pty reports a glibc symbol newer than Ubuntu 20.04's floor. Arch
   # already ships a newer glibc by design; the check is meaningless here.
@@ -125,7 +140,7 @@ PY
 }
 
 build() {
-  cd "$srcdir/orca-$pkgver"
+  cd "$srcdir/$_srcname"
 
   export PATH="$_nvm_node_path:$PATH"
 
@@ -216,7 +231,7 @@ PY
 }
 
 package() {
-  cd "$srcdir/orca-$pkgver"
+  cd "$srcdir/$_srcname"
 
   local unpacked=(dist/linux*-unpacked)
   if [[ ${#unpacked[@]} -ne 1 || ! -d ${unpacked[0]} ]]; then
